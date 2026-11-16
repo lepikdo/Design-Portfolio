@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Portafolio - Prototipo carrusel</title>
+
+  <style>
+    /* ---------- TIPOGRAFIA ----------
+       Para usar una fuente descargada:
+       1) Crea una carpeta "fonts" junto a index.html y pon ahi el archivo
+          (mejor en formato .woff2; tambien funcionan .woff, .ttf y .otf).
+       2) Quita los comentarios (los simbolos de "barra-asterisco") del bloque
+          @font-face de abajo y ajusta el nombre del archivo.
+       3) Cambia "fuente_prueba1" por el nombre que quieras, aqui y en --font-main.
+       Si tu fuente tiene varios grosores (normal, negrita...), agrega un
+       bloque @font-face por cada archivo, con su font-weight. 
+       
+       Yo: Cambia fuente_prueba1 por la fuente que vaya, tener en carpeta las versiones Regular y Bold*/
+
+    @font-face {
+      font-family: "fuente_prueba1";
+      src: url("fonts/fuente_prueba1-Bold.woff2") format("woff2");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "fuente_prueba1";
+      src: url("fonts/fuente_prueba1-Regular.woff2") format("woff2");
+      font-weight: 700;
+      font-style: normal;
+      font-display: swap;
+    }
+    
+
+    :root {
+      /* Si la fuente no carga, se usa la siguiente de la lista */
+      --font-main: "fuente_prueba1", system-ui, -apple-system, "Segoe UI", sans-serif;
+
+      /* ---------- COLORES ----------
+         Cambia los colores de toda la pagina desde aqui.
+         Los que terminan en -rgb son el MISMO color escrito como tres numeros
+         (rojo, verde, azul de 0 a 255): se usan para transparencias y bordes.
+         Si cambias --bg o --text, cambia tambien su version -rgb. */
+      --bg: #dedddd;            /* fondo de la pagina y de la escena 3D */
+      --bg-rgb: 204, 191, 174;     /* el mismo color, para el panel semitransparente */
+      --text: #363636;          /* titulos, textos, bordes y botones */
+      --text-rgb: 54, 54, 54;
+      --accent: #CCBFAE;        /* boton activo, enlace del panel, puntos y etiquetas */
+      --on-accent: #3A6EA5;     /* color del texto que va SOBRE el acento */
+      --error: #EF626C;         /* mensajes de error de carga */
+    }
+
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-main);
+    }
+
+    /* Los botones no heredan la fuente por defecto: aqui lo forzamos */
+    button { font-family: inherit; }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none; /* necesario para que el swipe en celular no haga scroll */
+      cursor: grab;
+      image-rendering: pixelated; /* agranda sin suavizar: pixeles nítidos (efecto retro) */
+    }
+    canvas.dragging { cursor: grabbing; }
+    body.zoomed canvas { cursor: default; }
+
+    #sectionTitle {
+      position: fixed;
+      top: 28px;
+      left: 0;
+      right: 0;
+      text-align: center;
+      pointer-events: none;
+    }
+    #sectionTitle small {
+      display: block;
+      opacity: 0.5;
+      letter-spacing: 0.2em;
+      font-size: 12px;
+      margin-bottom: 6px;
+    }
+    #sectionTitle h1 {
+      margin: 0;
+      font-size: clamp(26px, 5vw, 44px);
+      font-weight: 600;
+      transition: opacity 0.25s ease;
+    }
+
+    #nav {
+      position: fixed;
+      bottom: 28px;
+      left: 0;
+      right: 0;
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 0 16px;
+      transition: opacity 0.25s ease;
+    }
+    #nav button {
+      background: rgba(var(--text-rgb), 0.08);
+      color: var(--text);
+      border: 1px solid rgba(var(--text-rgb), 0.2);
+      border-radius: 999px;
+      padding: 8px 16px;
+      font-size: 14px;
+      cursor: pointer;
+      transition: background 0.2s ease, transform 0.2s ease;
+    }
+    #nav button:hover { background: rgba(var(--text-rgb), 0.18); }
+    #nav button.active { background: var(--accent); color: var(--on-accent); }
+
+    #hint {
+      position: fixed;
+      bottom: 80px;
+      left: 0;
+      right: 0;
+      text-align: center;
+      font-size: 13px;
+      opacity: 0.45;
+      pointer-events: none;
+      padding: 0 16px;
+      transition: opacity 0.25s ease;
+    }
+
+    /* ---------- Boton volver (solo visible con zoom) ---------- */
+    #back {
+      position: fixed;
+      top: 22px;
+      left: 20px;
+      background: rgba(var(--text-rgb), 0.08);
+      color: var(--text);
+      border: 1px solid rgba(var(--text-rgb), 0.25);
+      border-radius: 999px;
+      padding: 8px 16px;
+      font-size: 14px;
+      cursor: pointer;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.3s ease, background 0.2s ease;
+    }
+    #back:hover { background: rgba(var(--text-rgb), 0.18); }
+    body.zoomed #back { opacity: 1; pointer-events: auto; }
+
+    /* ---------- Pines sobre los trabajos ---------- */
+    #pins {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    .pin {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 28px;
+      height: 28px;
+      margin: -14px 0 0 -14px;
+      padding: 0;
+      border-radius: 50%;
+      border: 2px solid var(--accent);
+      background: rgba(var(--text-rgb), 0.2);
+      color: var(--text);
+      cursor: pointer;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.3s ease, background 0.2s ease;
+    }
+    .pin.visible { opacity: 1; pointer-events: auto; }
+    .pin:hover, .pin.active { background: rgba(var(--text-rgb), 0.55); }
+    .pin::after {
+      content: "";
+      position: absolute;
+      inset: -2px;
+      border-radius: 50%;
+      border: 2px solid var(--accent);
+      animation: pulse 1.8s ease-out infinite;
+    }
+    @keyframes pulse {
+      from { transform: scale(1); opacity: 0.8; }
+      to   { transform: scale(2.1); opacity: 0; }
+    }
+    .pin-label {
+      position: absolute;
+      left: 50%;
+      bottom: calc(100% + 10px);
+      transform: translateX(-50%);
+      white-space: nowrap;
+      background: var(--accent);
+      color: var(--on-accent);
+      font-size: 12px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.15s ease;
+    }
+    .pin:hover .pin-label,
+    .pin:focus-visible .pin-label,
+    .pin.active .pin-label { opacity: 1; }
+
+    /* ---------- Panel de informacion del trabajo ---------- */
+    #panel {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      bottom: 16px;
+      width: min(380px, calc(100vw - 32px));
+      box-sizing: border-box;
+      overflow-y: auto;
+      padding: 22px 22px 26px;
+      background: rgba(var(--bg-rgb), 0.92);
+      border: 1px solid rgba(var(--text-rgb), 0.18);
+      border-radius: 14px;
+      backdrop-filter: blur(6px);
+      transform: translateX(calc(100% + 32px));
+      transition: transform 0.35s ease;
+    }
+    #panel.open { transform: translateX(0); }
+    #panelClose {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: 1px solid rgba(var(--text-rgb), 0.25);
+      background: transparent;
+      color: var(--text);
+      font-size: 16px;
+      cursor: pointer;
+    }
+    #panelClose:hover { background: rgba(var(--text-rgb), 0.15); }
+    #panelMeta {
+      display: block;
+      opacity: 0.55;
+      font-size: 12px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      margin: 4px 40px 8px 0;
+    }
+    #panelTitle { margin: 0 40px 12px 0; font-size: 32px; line-height: 1.2; }
+    #panelText { margin: 0 0 16px; line-height: 1.55; opacity: 0.85; font-size: 15px; }
+    #panelImages img {
+      display: block;
+      width: 100%;
+      border-radius: 8px;
+      margin-bottom: 10px;
+    }
+    #panelTags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+    #panelTags span {
+      font-size: 12px;
+      padding: 3px 10px;
+      border: 1px solid rgba(var(--text-rgb), 0.25);
+      border-radius: 999px;
+    }
+    #panelLink {
+      display: inline-block;
+      color: var(--on-accent);
+      background: var(--accent);
+      text-decoration: none;
+      border-radius: 999px;
+      padding: 9px 18px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    /* En celular el panel sube desde abajo y se oculta el menu */
+    @media (max-width: 700px) {
+      #panel {
+        top: auto;
+        left: 12px;
+        right: 12px;
+        bottom: 12px;
+        width: auto;
+        max-height: 52vh;
+        transform: translateY(calc(100% + 24px));
+      }
+      #panel.open { transform: translateY(0); }
+      body.panel-open #nav,
+      body.panel-open #hint { opacity: 0; pointer-events: none; }
+    }
+
+    /* ---------- Creditos (esquina inferior derecha) ----------
+       El texto se edita en el HTML, en <div id="credits"> (mas abajo).
+       Aqui puedes cambiar tamano, posicion y que tan visible es. */
+    #credits {
+      position: fixed;
+      left: 20px;
+      bottom: 12px;
+      max-width: calc(100vw - 40px);
+      text-align: left;
+      font-size: 14px;
+      letter-spacing: 0.04em;
+      opacity: 0.5;            /* 0 = invisible, 1 = totalmente visible */
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+    body.panel-open #credits { opacity: 0; }
+
+    #loading {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 10px;
+      background: var(--bg);
+      text-align: center;
+      padding: 24px;
+      transition: opacity 0.5s ease;
+      z-index: 10;
+    }
+    #loading.done { opacity: 0; pointer-events: none; }
+    #loading.error { color: var(--error); }
+  </style>
+
+  <!-- Three.js se carga desde internet (CDN). Mas adelante podemos instalarlo localmente. -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+
+<body>
+  <canvas id="scene"></canvas>
+
+  <div id="pins"></div>
+
+  <div id="sectionTitle">
+    <small id="counter"></small>
+    <h1 id="label"></h1>
+  </div>
+
+  <button id="back">← Volver</button>
+
+  <div id="hint"></div>
+  <div id="nav"></div>
+
+  <aside id="panel" aria-hidden="true">
+    <button id="panelClose" aria-label="Cerrar">✕</button>
+    <span id="panelMeta"></span>
+    <h2 id="panelTitle"></h2>
+    <p id="panelText"></p>
+    <div id="panelImages"></div>
+    <div id="panelTags"></div>
+    <a id="panelLink" target="_blank" rel="noopener"></a>
+  </aside>
+
+  <!-- CREDITOS: cambia el texto de aqui abajo cuando quieras -->
+  <div id="credits">Creado por: Lépido Liriano <br /> con asistencia de Claude</div>
+
+  <div id="loading"><span id="loadingText">Cargando modelo...</span></div>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>

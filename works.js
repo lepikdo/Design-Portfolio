@@ -65,7 +65,7 @@ export const WORKS = {
     category: 'Diseño de Productos',
     description: 'Modelado y renderizado de una máquina de cappuccino que destaca por su facilidad de uso, capacidades y tamaño compacto.',
     tags: ['Modelado 3D', 'Renderizado', 'Diseño de Productos', 'Blender', 'Manufactura'],
-    images: ['works/cafetera/foto1.jpg', 'works/cafetera/foto3.jpg', 'works/cafetera/foto2.jpg'],
+    images: ['works/tren/foto1.jpg', 'works/tren/foto3.jpg', 'works/tren/foto2.jpg'],
     link: '',
   }, 
   

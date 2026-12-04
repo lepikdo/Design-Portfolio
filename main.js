@@ -63,9 +63,9 @@ const CONFIG = {
   // Zoom al tocar la seccion enfocada
   zoom: {
     distance: 0.6,      // distancia de la camara al punto de enfoque (menor = mas cerca)
-    height: 0.3,       // altura de la camara en el zoom (mayor = vista mas desde arriba)
+    height: 0.4,       // altura de la camara en el zoom (mayor = vista mas desde arriba)
     focusZ: 0.3,        // hacia donde apunta: 0 = centro de la base, 1 = borde frontal
-    focusY: -0.09,          // sube (+) o baja (-) el punto de enfoque
+    focusY: -0.1,          // sube (+) o baja (-) el punto de enfoque
     smoothing: 5,       // velocidad del zoom
     tilt: 12,           // grados extra de elevación en el zoom (vista más desde arriba). 0 = sin cambio
   },
@@ -75,7 +75,7 @@ const CONFIG = {
   parallax: {
     zoomed: 0.03,       // intensidad en la vista de zoom
     overview: 0.05,        // intensidad en la vista carrusel inicial (prueba 0.02 para activarlo)
-    smoothing: 6,       // mayor = sigue al cursor más rápido; menor = más "flotante"
+    smoothing: 20,       // mayor = sigue al cursor más rápido; menor = más "flotante"
   },
 
   // Al hacer zoom, las demás secciones se alejan en su propia dirección
@@ -90,6 +90,22 @@ const CONFIG = {
   panelShift: {
     amount: 0.8,        // 0 = no se mueve; 1 = queda centrado en el espacio libre que deja el panel
     smoothing: 5,       // velocidad del movimiento
+  },
+
+  // Animaciones guardadas en los GLB (hechas en Blender). Se reproducen en bucle.
+  animations: {
+    enabled: true,          // false = se ignoran todas las animaciones
+    speed: 1,               // 1 = velocidad original; 0.5 = mitad; 2 = el doble
+    pauseOutOfFocus: false, // true = solo se mueve la sección que está al frente
+  },
+
+  // Tipo de cámara
+  projection: {
+    mode: 'isometric',   // 'isometric' = vista isométrica (sin perspectiva) · 'perspective' = la de antes
+    elevation: 35.264,   // ángulo de la cámara sobre el horizonte: 35.264 = isométrico clásico;
+                         // 30 = estilo videojuego; 45 = más desde arriba; 20 = más de frente
+    zoomIn: 2.0,         // cuánto se acerca al tocar el diorama (1 = nada). Reemplaza a zoom.distance
+    margin: 1.5,        // aire alrededor del diorama en la vista general (mayor = se ve más pequeño)
   },
 };
 
@@ -109,7 +125,11 @@ const scene = new THREE.Scene();
 const cssBg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
 scene.background = new THREE.Color(cssBg || '#14161a');
 
-const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+// Isométrica = cámara ortográfica (los objetos no se ven más pequeños con la distancia)
+const ISO = CONFIG.projection.mode === 'isometric';
+const camera = ISO
+  ? new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 100)
+  : new THREE.PerspectiveCamera(40, 1, 0.1, 100);
 
 scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 1.4));
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
@@ -234,7 +254,7 @@ let pendingHover = null;
 const worksLC = {};
 for (const [key, value] of Object.entries(WORKS)) worksLC[key.toLowerCase()] = value;
 
-function collectHotspots(piece, section) {
+function collectHotspots(piece, section, actions = []) {
   const prefix = CONFIG.workPrefix.toLowerCase();
   piece.traverse((o) => {
     if (!o.name.toLowerCase().startsWith(prefix)) return;
@@ -249,10 +269,22 @@ function collectHotspots(piece, section) {
       section,
       data: worksLC[o.name.toLowerCase()] || null,
       baseScale: o.scale.clone(),
+      // ¿La animación del GLB mueve / escala este trabajo? (entonces el "crecer" se suma a ella)
+      animMoves: actions.some((a) => a.getClip().tracks.some((t) => t.name.startsWith(o.name + '.'))),
+      animScale: null, // si la animación escala este trabajo: { interp, action } para leer su escala
       k: 1,
       anchor: new THREE.Vector3(),
       pin: null,
     };
+    // Si la animación del GLB escala este trabajo, leemos esa escala directamente de la pista:
+    // three.js solo reescribe la escala cuando cambia, así que no podemos multiplicar sobre ella.
+    for (const a of actions) {
+      const track = a.getClip().tracks.find((t) => t.name === o.name + '.scale');
+      if (track) {
+        h.animScale = { interp: track.createInterpolant(), action: a };
+        break;
+      }
+    }
     hotspots.push(h);
     hotspotByObject.set(o, h);
   });
@@ -486,6 +518,7 @@ const loader = new GLTFLoader(manager);
 
 // Una entrada por pieza: su grupo, su posición original y la dirección en la que se aleja
 const pieces = [];
+const mixers = []; // reproductores de animación (uno por pieza que tenga animaciones)
 
 async function loadPieces() {
   const results = await Promise.allSettled(CONFIG.files.map((f) => loader.loadAsync(f)));
@@ -501,7 +534,19 @@ async function loadPieces() {
     piece.name = `seccion_${i + 1}`;
     if (CONFIG.assembly === 'rotate') piece.rotation.y = i * STEP;
     carousel.add(piece);
-    collectHotspots(piece, i);
+
+    // Animaciones del GLB: se reproducen todas en bucle
+    const clips = CONFIG.animations.enabled ? r.value.animations || [] : [];
+    let actions = [];
+    if (clips.length) {
+      const mixer = new THREE.AnimationMixer(piece);
+      actions = clips.map((clip) => mixer.clipAction(clip).setLoop(THREE.LoopRepeat, Infinity).play());
+      mixer.update(0); // deja la pieza en el primer cuadro de la animación
+      mixers.push({ mixer, piece: i });
+      console.log(`Animaciones en ${CONFIG.files[i]}:`, clips.map((c) => `${c.name} (${c.duration.toFixed(1)} s)`).join(', '));
+    }
+
+    collectHotspots(piece, i, actions);
 
     // Dirección (en coordenadas del carrusel) hacia la que se aleja esta pieza:
     // pieza 1 = frente, 2 = derecha, 3 = atrás, 4 = izquierda
@@ -583,8 +628,21 @@ const view = {
   nearPos: new THREE.Vector3(),
   nearTarget: new THREE.Vector3(),
   maxDim: 1,
+  fitW: 1, // (solo isométrica) ancho y alto, en unidades del modelo, que debe abarcar la vista general
+  fitH: 1,
 };
 const lookAtTarget = new THREE.Vector3();
+
+// (solo isométrica) ajusta el área visible a la forma de la pantalla: en celular (vertical) se ajusta al ancho
+function updateOrtho() {
+  const aspect = window.innerWidth / window.innerHeight;
+  const H = Math.max(view.fitH, view.fitW / aspect);
+  camera.left = (-H * aspect) / 2;
+  camera.right = (H * aspect) / 2;
+  camera.top = H / 2;
+  camera.bottom = -H / 2;
+  camera.updateProjectionMatrix();
+}
 
 function frameCamera() {
   const box = new THREE.Box3().setFromObject(carousel);
@@ -616,6 +674,36 @@ function frameCamera() {
   view.nearPos.applyAxisAngle(new THREE.Vector3(1, 0, 0), -THREE.MathUtils.degToRad(z.tilt));
   view.nearPos.add(view.nearTarget);
 
+  if (ISO) {
+    // Misma dirección de mirada en la vista general y en el zoom; el acercamiento lo hace camera.zoom
+    const e = THREE.MathUtils.degToRad(CONFIG.projection.elevation);
+    const offset = new THREE.Vector3(0, Math.sin(e), Math.cos(e)).multiplyScalar(maxDim * 3);
+    view.farPos.copy(view.farTarget).add(offset);
+    view.nearPos.copy(view.nearTarget).add(offset);
+
+    // Qué tamaño ocupa el diorama visto desde esa dirección (para encuadrarlo y centrarlo)
+    camera.position.copy(view.farPos);
+    camera.lookAt(view.farTarget);
+    camera.updateMatrixWorld();
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    const corner = new THREE.Vector3();
+    for (let i = 0; i < 8; i++) {
+      corner.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z);
+      corner.applyMatrix4(camera.matrixWorldInverse);
+      minX = Math.min(minX, corner.x); maxX = Math.max(maxX, corner.x);
+      minY = Math.min(minY, corner.y); maxY = Math.max(maxY, corner.y);
+    }
+    view.fitW = (maxX - minX) * CONFIG.projection.margin;
+    view.fitH = (maxY - minY) * CONFIG.projection.margin;
+    // centrar: mover cámara y punto de mira hacia el centro de lo que ocupa en pantalla
+    const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+    const shift = right.multiplyScalar((minX + maxX) / 2).addScaledVector(up, (minY + maxY) / 2);
+    view.farTarget.add(shift);
+    view.farPos.add(shift);
+    updateOrtho();
+  }
+
   camera.near = maxDim / 100;
   camera.far = maxDim * 100;
   camera.position.copy(view.farPos);
@@ -634,8 +722,12 @@ function resize() {
   renderer.setSize(Math.floor(w / pixelSize), Math.floor(h / pixelSize), false);
   camera.aspect = w / h;
   // En pantallas verticales (celular) alejamos un poco para que quepa
-  camera.fov = w / h < 1 ? 55 : 40;
-  camera.updateProjectionMatrix();
+  if (ISO) {
+    updateOrtho();
+  } else {
+    camera.fov = w / h < 1 ? 55 : 40;
+    camera.updateProjectionMatrix();
+  }
 }
 window.addEventListener('resize', resize);
 resize();
@@ -664,6 +756,8 @@ function updateHover() {
   canvas.style.cursor = hovered ? 'pointer' : '';
 }
 
+const pinBox = new THREE.Box3();
+
 function updatePins() {
   const show = CONFIG.showPins && zoomed && zoomT > 0.85;
   const s = currentSection();
@@ -674,6 +768,11 @@ function updatePins() {
     const visible = show && hs.section === s;
     hs.pin.classList.toggle('visible', visible);
     if (!visible) continue;
+    if (hs.animMoves) {
+      // el trabajo se mueve con su animación: recalculamos dónde queda su punto de anclaje
+      pinBox.setFromObject(hs.object);
+      hs.anchor.copy(carousel.worldToLocal(tmpV.set((pinBox.min.x + pinBox.max.x) / 2, pinBox.max.y, (pinBox.min.z + pinBox.max.z) / 2)));
+    }
     tmpV.copy(hs.anchor);
     carousel.localToWorld(tmpV);
     tmpV.project(camera);
@@ -700,6 +799,10 @@ function animate() {
   if (Math.abs(zoomT - (zoomed ? 1 : 0)) < 0.0005) zoomT = zoomed ? 1 : 0;
   camera.position.lerpVectors(view.farPos, view.nearPos, zoomT);
   lookAtTarget.lerpVectors(view.farTarget, view.nearTarget, zoomT);
+  if (ISO) {
+    camera.zoom = THREE.MathUtils.lerp(1, CONFIG.projection.zoomIn, zoomT); // el "acercarse" de la ortográfica
+    camera.updateProjectionMatrix();
+  }
 
   // --- movimiento sutil de cámara siguiendo al cursor ---
   const P = CONFIG.parallax;
@@ -715,7 +818,9 @@ function animate() {
   panelT += ((activeWork ? 1 : 0) - panelT) * (1 - Math.exp(-CONFIG.panelShift.smoothing * dt));
   if (panelT > 0.001) {
     const dist = camera.position.distanceTo(lookAtTarget);
-    const perPx = (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / window.innerHeight;
+    const perPx = ISO
+      ? (camera.top - camera.bottom) / camera.zoom / window.innerHeight
+      : (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / window.innerHeight;
     const narrow = window.innerWidth <= 700; // en celular el panel sube desde abajo
     const px = (narrow ? panelEl.offsetHeight + 24 : panelEl.offsetWidth + 32) / 2;
     const shift = px * perPx * CONFIG.panelShift.amount * panelT;
@@ -736,12 +841,23 @@ function animate() {
     p.group.position.y -= S.drop * view.maxDim * p.k;
   });
 
+  // --- animaciones de los GLB ---
+  const focus = CONFIG.animations.pauseOutOfFocus ? cur : -1;
+  for (const m of mixers) {
+    // fuera de foco (si se pidió pausar) el tiempo no avanza, pero la pose se mantiene
+    m.mixer.update(focus === -1 || m.piece === focus ? dt * CONFIG.animations.speed : 0);
+  }
+
   // --- trabajos: hover, "crecer" y pines ---
   updateHover();
   for (const hs of hotspots) {
     const goal = zoomed && (hs === hovered || hs === activeWork) ? CONFIG.hoverScale : 1;
     hs.k += (goal - hs.k) * (1 - Math.exp(-12 * dt));
-    hs.object.scale.copy(hs.baseScale).multiplyScalar(hs.k);
+    if (hs.animScale) {
+      const v = hs.animScale.interp.evaluate(hs.animScale.action.time); // escala animada en este instante
+      hs.object.scale.set(v[0], v[1], v[2]).multiplyScalar(hs.k);
+    }
+    else hs.object.scale.copy(hs.baseScale).multiplyScalar(hs.k);
   }
   carousel.updateMatrixWorld(true);
   updatePins();
